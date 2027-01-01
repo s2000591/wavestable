@@ -1,0 +1,80 @@
+name: Build
+
+on:
+  push:
+    branches: ["**"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Configure
+        run: cmake -B build -A x64
+
+      - name: Build
+        run: cmake --build build --config Release --parallel --target Wavestable_VST3 Wavestable_Standalone
+
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item -Recurse "build/Wavestable_artefacts/Release/VST3/Wavestable.vst3" dist/
+          Copy-Item "build/Wavestable_artefacts/Release/Standalone/Wavestable.exe" dist/
+          Copy-Item README.md dist/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Wavestable-Windows
+          path: dist/
+
+      # Julkaisu: kun CMakeListsin versiolle (esim. 0.2.0) ei vielä ole tagia v0.2.0,
+      # mainin build tekee GitHub-julkaisun zip-tiedostolla ja luo tagin. Uusi julkaisu = nosta versiota.
+      - name: Check version
+        id: ver
+        if: github.ref == 'refs/heads/main'
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path CMakeLists.txt -Pattern 'project\(Wavestable VERSION ([0-9.]+)\)').Matches[0].Groups[1].Value
+          $exists = git ls-remote --tags origin "refs/tags/v$v"
+          "version=$v" >> $env:GITHUB_OUTPUT
+          "new=$([string]::IsNullOrEmpty($exists).ToString().ToLower())" >> $env:GITHUB_OUTPUT
+
+      - name: Zip for release
+        if: steps.ver.outputs.new == 'true'
+        shell: pwsh
+        run: Compress-Archive -Path dist/* -DestinationPath "Wavestable-v${{ steps.ver.outputs.version }}-Windows.zip"
+
+      - name: Release
+        if: steps.ver.outputs.new == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.ver.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          name: Wavestable v${{ steps.ver.outputs.version }}
+          files: Wavestable-v${{ steps.ver.outputs.version }}-Windows.zip
+          prerelease: ${{ startsWith(steps.ver.outputs.version, '0.') }}
+          generate_release_notes: true
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - name: Moottorin testit ja demot
+        run: |
+          g++ -std=c++17 -O2 -ISource -Ilib/kirjasto/include tests/MoottoriTest.cpp -o MoottoriTest
+          mkdir -p render && ./MoottoriTest render
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Wavestable-demot
+          path: render/
+          retention-days: 14
